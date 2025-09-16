@@ -1,0 +1,463 @@
+🔥 Full Prompt — Sports Talent Ecosystem (Node.js + Express)
+
+Project goal: Build an MVP web app where athletes register, choose a sport, upload sport-specific videos, get AI analysis, request/accept coaching (two-way), chat, and verify coaches to reduce fraud. Deliver frontend (React + Tailwind), backend (Node + Express), Postgres DB (Supabase), phone OTP (Twilio/Firebase), model integration (MediaPipe/TensorFlow.js), AI tips/feedback (OpenAI), chat (Socket.io / Supabase Realtime), and deploy (Vercel + Render/Supabase). Make it production-minded (auth, basic validation, rate limits).
+
+1) Tech stack (use exact libs/tools)
+
+Frontend: React (Vite) + React Router + TailwindCSS + axios + react-query (optional)
+
+Backend: Node.js (18+) + Express + JWT auth + bcrypt + multer (file upload) + Socket.io
+
+DB: PostgreSQL (use Supabase for Auth + Storage + Realtime) or self-hosted Postgres + Prisma / Sequelize
+
+Storage: Supabase Storage or S3-compatible (for video and docs)
+
+Phone OTP: Twilio Verify or Firebase Phone Auth (choose Twilio here)
+
+AI / ML:
+
+Client-side pose detection: MediaPipe Pose (via @mediapipe/pose or TensorFlow.js PoseNet/MoveNet) for sport-agnostic keypoints
+
+Sport-specific rule engine on backend or frontend that maps pose keypoints → sport metrics
+
+OpenAI GPT for auto-feedback, training tips, and chat assistant (use gpt-4o/gpt-4 if available)
+
+Chat: Socket.io with messages stored in DB / or Supabase Realtime
+
+Deployment: Frontend → Vercel; Backend → Render / Railway / Heroku; DB/Storage → Supabase
+
+2) Data models (Postgres schema) — exact fields
+
+users (common for athletes & coaches)
+
+id UUID PRIMARY KEY,
+role VARCHAR('athlete','coach','admin') NOT NULL,
+full_name TEXT NOT NULL,
+email TEXT UNIQUE,
+phone TEXT UNIQUE NOT NULL,
+phone_verified BOOLEAN DEFAULT false,
+password_hash TEXT,        -- optional if using password login
+bio TEXT,
+profile_image_url TEXT,
+location TEXT,
+created_at TIMESTAMP DEFAULT now()
+
+
+athlete_profiles
+
+id UUID PRIMARY KEY,
+user_id UUID REFERENCES users(id) UNIQUE,
+age INT,
+gender VARCHAR,
+sport VARCHAR, -- from sport list
+badges JSONB,  -- ["Endurance","Agility"]
+followers_count INT DEFAULT 0,
+following_count INT DEFAULT 0
+
+
+coach_profiles
+
+id UUID PRIMARY KEY,
+user_id UUID REFERENCES users(id) UNIQUE,
+experience_years INT,
+specializations TEXT[],   -- array of sports
+cert_docs_url TEXT[],     -- urls to uploaded certs
+is_verified BOOLEAN DEFAULT false,
+verification_submitted_at TIMESTAMP,
+followers_count INT DEFAULT 0
+
+
+coach_requests
+
+id UUID PRIMARY KEY,
+athlete_id UUID REFERENCES athlete_profiles(id),
+coach_id UUID REFERENCES coach_profiles(id),
+status VARCHAR('pending','accepted','declined','cancelled') DEFAULT 'pending',
+created_at TIMESTAMP DEFAULT now()
+
+
+videos
+
+id UUID PRIMARY KEY,
+athlete_id UUID REFERENCES athlete_profiles(id),
+sport VARCHAR,
+video_url TEXT,
+thumbnail_url TEXT,
+analysis_json JSONB, -- output from AI analysis
+score FLOAT,
+is_verified BOOLEAN DEFAULT false, -- for duplicate/fraud flag
+created_at TIMESTAMP DEFAULT now()
+
+
+reports
+
+id UUID PRIMARY KEY,
+video_id UUID REFERENCES videos(id),
+coach_id UUID REFERENCES coach_profiles(id) NULL,
+analysis_json JSONB,
+coach_notes TEXT,
+created_at TIMESTAMP DEFAULT now()
+
+
+connections (who follows whom / mutual)
+
+id UUID PRIMARY KEY,
+follower_user_id UUID REFERENCES users(id),
+followed_user_id UUID REFERENCES users(id),
+created_at TIMESTAMP DEFAULT now()
+
+
+messages
+
+id UUID PRIMARY KEY,
+from_user UUID REFERENCES users(id),
+to_user UUID REFERENCES users(id),
+content TEXT,
+attachment_url TEXT NULL,
+created_at TIMESTAMP DEFAULT now(),
+seen_at TIMESTAMP NULL
+
+3) REST API endpoints (design—include auth & roles)
+
+Auth & User
+
+POST /api/auth/send-otp { phone } → trigger Twilio verify (returns session id)
+
+POST /api/auth/verify-otp { phone, code } → returns JWT, user profile
+
+POST /api/auth/register { role, name, phone, sport, ... } → create user (phone verified required)
+
+POST /api/auth/login { phone, password } → returns JWT
+
+Profiles
+
+GET /api/users/me → current user
+
+PUT /api/users/me → update profile
+
+GET /api/athletes/:id → get athlete profile + latest score
+
+GET /api/coaches/:id → get coach profile (include is_verified status)
+
+Coach verification
+
+POST /api/coaches/:id/submit-verification (multipart: cert PDFs, ID) → store files; mark verification_submitted_at
+
+GET /api/admin/coach-verifications (admin) → list pending verifications
+
+POST /api/admin/coach-verifications/:id/approve → set is_verified=true
+
+POST /api/admin/coach-verifications/:id/reject → provide reason
+
+Follow & Connect
+
+POST /api/users/:id/follow → follower adds followed
+
+DELETE /api/users/:id/follow → unfollow
+
+POST /api/coach-requests { athlete_id, coach_id } → send request
+
+POST /api/coach-requests/:id/accept → coach accepts
+
+POST /api/coach-requests/:id/decline
+
+Video & Analysis
+
+POST /api/videos/upload (multipart) { athlete_id, sport } → returns upload URL or accept file
+
+GET /api/videos/:id → video metadata + analysis
+
+POST /api/videos/:id/analyze → trigger analysis job (uses MediaPipe/TensorFlow keypoints & sport rules) → stores analysis_json, score
+
+GET /api/athletes/:id/videos → list videos
+
+Reports
+
+POST /api/reports { video_id, coach_notes } → create coach report
+
+GET /api/reports/:video_id → get report & history
+
+Chat
+
+GET /api/chats/:userId → fetch chats (or use realtime)
+
+POST /api/chats/send { to_user, content } → create message & emit via socket
+
+Search / Explore
+
+GET /api/explore?role=coach|athlete&sport=&region=&verified=true → returns paginated list
+
+Admin
+
+CRUD for sports list, moderate reports, ban users
+
+4) Sport-specific analysis design (how AI should behave)
+
+Flow:
+
+Client selects sport when uploading. Pass sport to analysis endpoint.
+
+Client-side: Use MediaPipe Pose (MoveNet) to extract keypoints (x,y,visibility) and basic metrics (frame rate, movement delta), or upload raw video to backend for server-side analysis. Doing client-side reduces bandwidth & privacy and speeds up demos.
+
+Sport template mapping: For each sport, define what matters (template examples below). The analysis engine computes angles, distances, repetition counts, velocity, and compares against benchmark ranges (pro-level or average).
+
+Produce JSON { postureScore, techniqueScore, speedScore, consistencyScore, suggestions:[...], injuryRiskLevel } and a human-friendly summary generated by OpenAI based on numeric values.
+
+Example sport templates (implement as JSON rules):
+
+Cricket (batting): stanceAngle, backliftAngle, headStability, footworkSpeed. Suggestions: "Reduce backlift to improve control."
+
+Cricket (bowling): runupSpeed, elbowAngle, releasePoint height, shoulder rotation.
+
+Football (dribbling): ballTouchFreq (if ball visible), footAngle vs body, torso lean.
+
+Athletics (sprinting): strideLength, groundContactTime, kneeDriveAngle, forwardLean.
+
+Weightlifting: bar path deviation, knee valgus, hip extension timing.
+
+(You will create rule JSON for each sport — system should fallback to generic posture & repetition metrics if complex computation not supported.)
+
+Where to implement rules: Node backend or frontend JS module. Simple rule engine pseudocode:
+
+// input: keypoints over time
+computeAngles(keypoints);
+computeVelocity(keypoints);
+score = weightedSum({
+  posture: computePostureScore(),
+  speed: computeSpeedScore(),
+  technique: computeTechnique()
+});
+suggestions = []
+if (kneeAngle < threshold) suggestions.push("Knee position...")
+
+
+Use OpenAI for final natural text suggestion:
+Send {sport, numericScores, topAngles, abnormalFlags} to OpenAI prompt to get friendly feedback & drills.
+
+5) Frontend pages & components (very explicit)
+
+Common UI
+
+top nav: Logo | Search (athletes/coaches) | Notifications | Avatar dropdown
+
+mobile-first, responsive. Use Tailwind components.
+
+Pages
+
+Landing — CTA buttons + featured verified coaches (carousel)
+
+Register (Athlete/Coach) — fields per earlier schema, phone OTP modal integrated
+
+Login — phone or email
+
+Athlete Dashboard
+
+Profile card (edit button)
+
+Upload widget → select sport → short instruction overlay (e.g., "Record 15 seconds sprint from side angle")
+
+List of uploads with mini-reports & share button
+
+My Coaches (cards) → message / remove
+
+Requests (incoming/outgoing)
+
+AI Chat Coach widget (floating)
+
+Coach Dashboard
+
+Profile & verification status
+
+My Athletes: pending requests (Accept/Decline), accepted list with quick report link
+
+Performance Reports: filter by sport/date
+
+Request Athletes: search + request button
+
+Explore/Search
+
+Filters: sport, region, verified, min score
+
+Result cards: follow, request coaching, view profile
+
+Profile page (public)
+
+Summary, badges, top video, follow/request button, contact (if connected)
+
+Video Analysis page
+
+Player video playback + overlay of pose skeleton (client-side)
+
+Metrics section: numbers & graphs
+
+AI-generated summary + suggested drills
+
+Share to coach button
+
+Chat page
+
+Conversation list, message area, attachments, report/block actions
+
+Admin panel (minimal)
+
+UX notes
+
+Ensure clear CTAs for Request Coaching, Accept Request, Verify Coach.
+
+Use toast notifications for actions and errors.
+
+Show verified blue tick on coach cards & profile header.
+
+6) Security & Anti-Fraud measures (explicit)
+
+Phone OTP required for sign-up (Twilio). Block repeated OTP attempts (rate limit).
+
+Coach verification: require government ID + certificate uploads. Admin reviews. Only is_verified=true shows blue tick.
+
+Report & block: users can report coaches; admin receives flag.
+
+Chat restrictions: Athletes can only initiate chat with coaches after connection accepted (prevent spam).
+
+Video anti-cheat: compute hash of video & keypoint fingerprint to detect repeated uploads; flag too-similar uploads.
+
+Rate limit: 100 req/min per IP for non-authenticated; 500 req/min for authenticated; adjustable per endpoint.
+
+Data privacy: videos private by default; sharing only via link or accepted coach.
+
+7) Realtime chat & notifications
+
+Use Socket.io:
+
+On login, client connects with JWT.
+
+emit('message', {...}) → server saves message in DB and emits to recipient.
+
+Implement typing indicators and read receipts.
+
+Fallback / optional: use Supabase Realtime for faster setup.
+
+8) Deployment & env vars (copy-paste ready)
+
+Frontend deploy (Vercel) — build command: npm run build, output dist for Vite
+Backend deploy (Render/Railway/Heroku) — run node server.js with proper procfile
+
+Env variables (backend):
+
+DATABASE_URL=postgres://...
+JWT_SECRET=supersecretjwt
+TWILIO_SID=...
+TWILIO_AUTH_TOKEN=...
+TWILIO_SERVICE_SID=...
+SUPABASE_URL=...
+SUPABASE_KEY=...
+OPENAI_API_KEY=...
+STORAGE_PROVIDER=supabase|s3
+PORT=4000
+
+
+CI / scripts:
+
+npm run dev (frontend)
+
+npm run build && npm run start (backend for production)
+
+9) Minimal deliverable for 2–3 hour MVP (prioritized)
+
+Registration (Athlete & Coach) with phone OTP (Twilio) — store user + profile.
+
+Sport dropdown (30 sports) at registration — saved to athlete_profile and coach_profile.
+
+Coach verification upload flow (submit certs) + admin approval stub (can be manual).
+
+Athlete Dashboard with Upload Video widget → extracts MediaPipe keypoints in browser and sends analysis JSON to backend.
+
+Basic sport-specific rule for 3 sports (Cricket batting, Sprinting, Weightlifting) — compute simple scores and textual suggestions.
+
+Coach Requests two-way: Athlete → Coach and Coach → Athlete (Accept/Decline).
+
+Chat (Socket.io) unlocked when connection accepted.
+
+Deployment of frontend (Vercel) + backend (Render) + DB (Supabase).
+
+10) 30-sport list (JSON) — copy/paste ready
+[
+ "Cricket",
+ "Kabaddi",
+ "Hockey",
+ "Football",
+ "Badminton",
+ "Athletics",
+ "Volleyball",
+ "Wrestling",
+ "Weightlifting",
+ "Boxing",
+ "Archery",
+ "Shooting",
+ "Gymnastics",
+ "Judo",
+ "Swimming",
+ "Table Tennis",
+ "Tennis",
+ "Basketball",
+ "Cycling",
+ "Rowing",
+ "Sailing",
+ "Equestrian",
+ "Golf",
+ "Rugby",
+ "Handball",
+ "Taekwondo",
+ "Fencing",
+ "Canoeing",
+ "Triathlon",
+ "Baseball/Softball"
+]
+
+11) Example OpenAI prompt templates (for generating human feedback & drills)
+
+Prompt to OpenAI for a friendly summary
+
+You are a helpful sports coach assistant. Input: {sport: "Cricket-batting", numericScores: {posture:78, technique:64, speed:72}, angles:{backlift:60, headStability:85}}.
+Output: A friendly 3-sentence summary for an athlete, plus 3 practical drills to improve technique, one 1-line warning if injury risk is present.
+
+
+Prompt for coach feedback auto-generation
+
+You are a professional coach. Given {videoAnalysis: {...}, athleteGoal: "improve off-side shots"}, generate 4 specific coaching points and 2 weekly drills. Tone: encouraging, clear.
+
+12) Sample minimal server route + pseudocode (Node/Express)
+// POST /api/videos/upload
+router.post('/api/videos/upload', auth, upload.single('file'), async (req,res)=>{
+  // 1. store file in Supabase Storage or S3
+  // 2. if client-side extracted keypoints provided -> save analysis_json and compute score
+  // 3. else trigger async job to extract keypoints & analyze
+  // 4. respond with video id + status
+});
+
+13) Tips to make it fast in hackathon
+
+Implement MediaPipe client-side to get keypoints and basic metrics so analysis is instant and avoids heavy server work.
+
+Start with sport templates for only 3 sports (Cricket, Sprint, Weightlifting). Make templates modular so you can add more later.
+
+Use Supabase Auth + Storage — saves time vs implementing Twilio & own storage. (Supabase also supports phone OTP.)
+
+Use a prebuilt Tailwind UI template for quick, nice UI.
+
+Keep coach verification manual for MVP (admin panel flagging) — annotated uploads are enough to show flow.
+
+Provide sample test videos and seed DB with 5 athletes & 3 coaches to demo flows quickly.
+
+14) Deliverables checklist (what you should get)
+
+Full repo: /frontend (React app) + /backend (Express app)
+
+README with .env variables and deploy steps
+
+Postgres schema / prisma/schema.prisma or migration
+
+Seed data script (sample users, athletes, coaches)
+
+Demo instructions: how to register, upload video, request coach, accept request, chat
+
+Live demo URL (Vercel + Render/Supabase)
